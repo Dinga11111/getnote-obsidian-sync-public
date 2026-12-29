@@ -13,6 +13,7 @@ Usage:
   python sync_incremental.py --skip-content-update   # 跳过内容更新同步
   python sync_incremental.py --skip-tag-sync         # 跳过标签同步
   python sync_incremental.py --skip-relocate         # 跳过孤儿归位
+  python sync_incremental.py --from-mcp-dump <json>  # 合并 Get笔记 MCP list_notes(edited_from) 导出（发现层旁路）
 """
 import json
 import os
@@ -239,6 +240,59 @@ def get_note_detail(note_id):
     return data.get('data', {}).get('note', {})
 
 
+def _norm_ts(value):
+    """把 MCP dump 里的时间戳规整成 CLI 的 YYYY-MM-DD HH:MM:SS 格式（parse_datetime 只认这种）。"""
+    s = str(value or '').strip()
+    if len(s) >= 19 and s[4] == '-' and s[7] == '-' and s[10] in 'T ' and s[13] == ':':
+        return s[:10] + ' ' + s[11:19]
+    return s
+
+
+def load_mcp_dump(dump_path):
+    """读取 Get笔记 MCP list_notes(edited_from) 导出的旁路 JSON（发现层补盲，2026-12-30）。
+
+    格式: {"notes": [{"note_id": "1931...", "title": "...", "created_at": "...", "updated_at": "...",
+                     "topics": [{"id": "...", "name": "..."}]}]}
+    （MCP list_notes 输出原样裁剪即可，只取用得到的字段。）
+    返回 (notes, topics)：notes 为 stub 列表（带 _mcp_stub 标记、无 tags/content，正文由 CLI detail 取），
+    topics 为 {note_id: 知识库名}；文件缺失/损坏/格式不符返回 (None, None)，调用方回退原 CLI 路径。
+    """
+    if not dump_path:
+        return None, None
+    try:
+        with open(dump_path, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+    except Exception as e:
+        print(f"[WARN] MCP dump 读取失败，回退 CLI 路径: {e}")
+        return None, None
+    raw = data.get('notes') if isinstance(data, dict) else data
+    if not isinstance(raw, list):
+        print("[WARN] MCP dump 格式不符（缺少 notes 列表），忽略")
+        return None, None
+    notes, topics = [], {}
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        nid = str(item.get('note_id') or item.get('id') or '').strip()
+        if not nid.isdigit():
+            continue
+        created = _norm_ts(item.get('created_at'))
+        notes.append({
+            'note_id': nid,
+            'title': item.get('title', '') or '',
+            'created_at': created,
+            'updated_at': _norm_ts(item.get('updated_at')) or created,
+            'note_type': item.get('note_type', ''),
+            'tags': [],
+            '_mcp_stub': True,
+        })
+        for t in (item.get('topics') or []):
+            if isinstance(t, dict) and t.get('name'):
+                topics[nid] = t['name']
+                break
+    return notes, topics
+
+
 def parse_datetime(dt_str):
     """Parse datetime string from API or frontmatter.
     支持格式：YYYY-MM-DD HH:MM:SS / YYYY-MM-DDTHH:MM:SS / YYYY-MM-DDTHH:MM:SSZ
@@ -315,6 +369,10 @@ def sync_tag_updates(cloud_notes, vault_dir, dry_run=False):
     cloud_tag_map = {}  # note_id -> set of tag names
     cloud_modified_ids = set()  # 云端有正文修改的笔记（created_at != updated_at）
     for note in cloud_notes:
+        if note.get('_mcp_stub'):
+            # MCP 旁路 stub 无云端 tags 字段：不参与标签比对，避免把本地标签清空
+            # （新笔记保存/内容更新时会取 CLI 详情，自带云端 tags）
+            continue
         nid = str(note.get('note_id', note.get('id', '')))
         tags = note.get('tags', [])
         tag_names = set(t.get('name', '') for t in tags if t.get('name'))
@@ -1218,6 +1276,8 @@ def main():
     parser.add_argument('--skip-content-update', action='store_true', help='跳过内容更新同步（检查云端修改过的笔记并更新本地）')
     parser.add_argument('--skip-tag-sync', action='store_true', help='跳过标签同步（用云端tags更新本地frontmatter）')
     parser.add_argument('--skip-relocate', action='store_true', help='跳过孤儿笔记自动归位')
+    parser.add_argument('--from-mcp-dump', default='', metavar='PATH',
+                        help='合并 Get笔记 MCP list_notes(edited_from) 导出的 JSON（发现层旁路；缺失/损坏自动回退 CLI）')
     args = parser.parse_args()
 
     # 记录本次同步开始时间（提前 2 秒容差），用于生成增量笔记清单
@@ -1292,12 +1352,33 @@ def main():
             print(f"[WARN] 映射重建异常: {e}")
         cloud_notes = f_cloud.result()
 
+    # ===== MCP 旁路（发现层，2026-12-30）：合并 list_notes(edited_from) dump =====
+    # 只补“发现”（快路径页外被编辑的老笔记、上次同步结束前创建却漏同步的尾部笔记）；
+    # 正文/标签仍走 CLI detail；dump 缺失/损坏时 load_mcp_dump 返回 None，自动回退原路径。
+    mcp_ids = set()
+    mcp_notes, mcp_topics = load_mcp_dump(args.from_mcp_dump)
+    if mcp_notes:
+        existing_ids = set(str(n.get('note_id', n.get('id', ''))) for n in cloud_notes)
+        added = 0
+        for mn in mcp_notes:
+            nid = mn['note_id']
+            mcp_ids.add(nid)
+            if nid not in existing_ids:
+                cloud_notes.append(mn)
+                existing_ids.add(nid)
+                added += 1
+        print(f"[INFO] MCP 旁路: dump {len(mcp_notes)} 篇（快路径已含 {len(mcp_notes) - added} 篇，额外补入 {added} 篇）")
+
     if args.skip_mapping_update:
         print("[INFO] 跳过映射更新（使用缓存）")
 
     # Get topic mapping (try workspace dir, fallback to script dir)
     topic_mapping = load_topic_mapping(workspace_dir)
     print(f"[INFO] 加载映射: {len(topic_mapping)} 条")
+    if mcp_topics:
+        patched = sum(1 for nid, topic_name in mcp_topics.items() if topic_mapping.get(nid) != topic_name)
+        topic_mapping.update(mcp_topics)
+        print(f"[INFO] MCP 旁路: 用 dump topics 补齐/校正映射 {patched} 条")
 
     # Get local existing IDs (to avoid duplicates)
     local_ids = get_local_note_ids(vault_dir)
@@ -1317,7 +1398,8 @@ def main():
         # Skip if already synced or already local
         if nid in synced_ids or nid in local_ids:
             continue
-        if args.full or created_time > last_sync_time:
+        # MCP 旁路发现的笔记不受 created_at > last_sync 限制（补上次同步结束前创建却被漏掉的）
+        if args.full or created_time > last_sync_time or nid in mcp_ids:
             new_notes.append(note)
 
     print(f"[INFO] 需要同步: {len(new_notes)} 篇新笔记")
@@ -1348,6 +1430,11 @@ def main():
                 detail = get_note_detail(nid)
                 if detail:
                     note = detail
+                elif note.get('_mcp_stub'):
+                    # MCP 旁路 stub 只有标题没有正文：详情失败不落盘空笔记
+                    print(f"[{i}/{len(new_notes)}] 跳过: MCP 旁路笔记获取详情失败 ID:{nid}")
+                    failed_count += 1
+                    continue
 
             # Skip empty notes
             if not note.get('title', '').strip() and not note.get('content', '').strip():

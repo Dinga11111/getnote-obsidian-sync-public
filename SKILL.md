@@ -53,6 +53,14 @@ python -X utf8 confirm_deferred.py --decisions decisions.json --apply # 逐条�
 | `--skip-content-update` | 跳过内容更新同步 |
 | `--skip-tag-sync` | 跳过标签同步 |
 | `--skip-relocate` | 跳过孤儿笔记自动归位 |
+| `--from-mcp-dump <PATH>` | 合并 Get笔记 MCP `list_notes(edited_from)` 导出 JSON（发现层旁路，见下） |
+
+### MCP 旁路（发现层，2026-12-30）
+- 定时任务在同步前先做：AI 调 Get笔记 MCP `list_notes(edited_from=<last_sync>, response_mode=compact, page_size=100)`（`last_sync` 取自 `<Vault路径>\.getnote_sync\sync_state.json`，转 +08:00 的 RFC3339；按 `cursor` 翻页直到 `has_more=false`），把返回 notes 精简为 `{"note_id","title","created_at","updated_at","topics"}` 写入 `<工作目录>\mcp_recent.json`（`{"notes":[...]}`），再运行：
+  `python -X utf8 <Skill目录>\scripts\sync_incremental.py --from-mcp-dump <工作目录>\mcp_recent.json`
+- 作用：补 CLI 快路径盲区（快路径页外被编辑的老笔记；上次同步结束前创建却被漏同步的尾部笔记——`created_at <= last_sync` 时原逻辑会永远跳过）；dump 的 `topics` 用于补齐/校正映射。
+- 边界：MCP 只做发现层；正文/标签仍由 CLI detail 获取（MCP 批量取正文有预算 defer、单篇可能被敏感内容拦截）。stub 笔记详情失败时不落盘空笔记；stub 不参与标签覆盖（防清空本地标签）；dump 过期无害（已同步 ID 自动跳过）。
+- 回退：MCP 不可用/报错时不写 dump 或直接运行原命令；dump 缺失/损坏/格式不符时脚本打印 WARN 并走原 CLI 路径。
 
 ## 增量笔记错写检查流程（A→B→C→X，同步后必做）
 
