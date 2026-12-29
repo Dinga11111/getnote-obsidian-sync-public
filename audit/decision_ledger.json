@@ -1,0 +1,5 @@
+{
+  "schema": "decision-ledger-v1",
+  "note": "裁定分流台账。persist=true（落盘）项进已知错写黑名单；persist=false（不落盘）项按 lang 分流进提示表：含中文进 homophone_puns.tsv（子串匹配），lang=en 进 en_hints.tsv（整词+忽略大小写）。公开仓库只保留空白模板，请勿提交个人裁定数据。",
+  "decisions": []
+}

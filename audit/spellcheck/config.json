@@ -1,0 +1,33 @@
+{
+  "version": "0.2.0-skill",
+  "created": "2026-12-01",
+  "vault": "<Vault路径>",
+  "tag_audit_dir": "<Skill目录>/audit/data",
+  "spellcheck_dir": "<Skill目录>/audit/spellcheck",
+  "tags_file": "tags_current.json",
+  "tag_notes_file": "tag_notes_current.json",
+  "note_text_file": "note_text_current.json",
+  "language": "en",
+  "min_token_len": 3,
+  "zh_min_freq": 3,
+  "zh_min_len": 2,
+  "zh_max_len": 8,
+  "domain_min_count": 2,
+  "cn_phonetic_enabled": true,
+  "cn_shape_enabled": true,
+  "risk_scoring_enabled": true,
+  "ignore_tokens": [
+    "the",
+    "and",
+    "for",
+    "with",
+    "from",
+    "that",
+    "this",
+    "you",
+    "are",
+    "was",
+    "have"
+  ],
+  "note": "getnote-1 skill 自包含配置。spellcheck_dir/tag_audit_dir 均指向 skill 内 audit 目录；字典主副本在 audit/spellcheck/layers。"
+}

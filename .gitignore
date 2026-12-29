@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# 本地凭据（绝不提交）
+.getnote/
+config.local.json
+*.env
+.env
+
+# 运行时产生的笔记数据（含真实笔记内容，绝不提交）
+audit/data/
+audit/pending/
+audit/reports/
+audit/approved/
+audit/confirmation_ledger.json
+audit/deferred_queue.json
+audit/deferred_archive/
+audit/dryrun/
+scripts/missing_report.json
+scripts/topic_mapping.json
+audit/spellcheck/reports/
+
+# 备份与临时文件
+*.bak*
+.bak_*/
+_bak_*/
+_bak_*.tsv
+*.tmp
+
+# 个人词典/词表数据（公开仓库只保留空白模板，生成文件不提交）
+audit/spellcheck/layers/layer1_general.txt
+audit/spellcheck/layers/layer1_general_zh.txt
+audit/spellcheck/layers/layer2_common.txt
+audit/spellcheck/layers/layer2_vault.txt
+audit/spellcheck/layers/layer2_domain.txt
+audit/spellcheck/layers/layer3_known_typos.tsv
+audit/spellcheck/layers/build_meta.json
+

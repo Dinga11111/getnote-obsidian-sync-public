@@ -1,0 +1,12 @@
+{
+  "version": "0.1.0",
+  "created": "2026-11-29",
+  "note": "方言/发音不准的近似音归一化规则。 scans 时用 loose_py 依次应用。可持续迭代：加一行规则即可。",
+  "rules": [
+    {"name": "平翘舌", "pairs": [["zh", "z"], ["ch", "c"], ["sh", "s"]]},
+    {"name": "前后鼻音", "pairs": [["ing", "in"], ["eng", "en"], ["ang", "an"]]},
+    {"name": "nl不分", "pairs": [["n", "l"]]},
+    {"name": "fh不分", "pairs": [["f", "h"]]},
+    {"name": "rl不分", "pairs": [["r", "l"]]}
+  ]
+}
