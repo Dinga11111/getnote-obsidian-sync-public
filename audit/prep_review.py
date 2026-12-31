@@ -222,9 +222,12 @@ def build_package(batch):
     x1 = x.get('X1', []) or []
     x2 = x.get('X2', []) or []
     hints = (read_json(REPORTS / f'中文线索_{batch}.json', {}) or {}).get('hints', []) or []
+    fa = read_json(REPORTS / f'事实锚点_{batch}.json', {}) or {}
+    f_cands = fa.get('candidates') or []
+    f_marks = fa.get('marks') or []
     refs = load_refs()
 
-    sections = {'A': [], 'B': [], 'C': [], 'X1': [], 'X2': [], 'H': []}
+    sections = {'A': [], 'B': [], 'C': [], 'X1': [], 'X2': [], 'H': [], 'F': []}
     index_by_word = collections.defaultdict(list)
 
     def add(sec, cid, word):
@@ -310,6 +313,14 @@ def build_package(batch):
         _hit_refs(c, c['word'], refs)
         add('H', f'H-{i:03d}', c['word'])
 
+    # F：事实锚点（联网核验前置，2026-12-31；来自 fact_anchor_hint.py）
+    for i, it in enumerate(f_cands, 1):
+        c = {'id': '', 'stage': 'F', 'channel': '事实锚点·联网核验', 'token': it.get('token', ''),
+             'kind': it.get('kind', ''), 'rel': it.get('rel', ''), 'where_counts': it.get('where') or {},
+             'n': it.get('n'), 'context': [it['ctx']] if it.get('ctx') else []}
+        _hit_refs(c, c['token'], refs)
+        add('F', f'F-{i:03d}', c['token'])
+
     notes_brief = [{'path': rel, 'title': n.get('title', ''), 'filename': n.get('filename', ''),
                     'tags': n.get('tags', [])} for rel, n in notes.items()]
     pkg = {
@@ -319,6 +330,7 @@ def build_package(batch):
         'counts': {k: len(v) for k, v in sections.items()},
         'notes_brief': notes_brief,
         'sections': sections,
+        'fact_marks': f_marks,
         'index_by_word': dict(index_by_word),
         'ledger_decisions': [{'old': d.get('old'), 'new': d.get('new'), 'persist': d.get('persist'),
                               'lang': d.get('lang'), 'kind': d.get('kind'), 'clue': d.get('clue')}
@@ -327,7 +339,8 @@ def build_package(batch):
             'verdict_file': f'reports/判决_{batch}.json',
             'format': '{"batch": "<批次>", "verdicts": [{"id": "A-001", "level": "高|中|低|待确认", '
                       '"verdict": "改|不改|...", "note": "理由", "path": "可选", "type": "tag|body|title|filename", '
-                      '"new": "可选覆盖"}], "needs_ruling": [{"id": "A-002", "kind": "...", "official": "...", "note": "..."}]}',
+                      '"new": "可选覆盖", "changes": [{"path": "F 段多条改法可选", "type": "...", "old": "...", "new": "..."}]}], '
+                      '"needs_ruling": [{"id": "A-002", "kind": "...", "official": "...", "note": "..."}]}',
             'level_rule': '高=确定错写必改（需给 type/new 如与候选建议不同）；中/低/待确认=不改进总表；'
                           '版本不定简称默认原版→待确认+needs_ruling',
             'apply_cmd': f'python -X utf8 finalize_batch.py --batch {batch} --decisions reports/判决_{batch}.json --apply',
@@ -341,20 +354,22 @@ def render_md(pkg):
     c = pkg['counts']
     lines = [
         f'# 审核包（批次 {pkg["batch"]}，同步时间 {pkg["sync_time"]}）', '',
-        f'> 增量笔记 {pkg["notes_count"]} 篇；候选：A {c["A"]} · B {c["B"]} · C {c["C"]} · X1 {c["X1"]} · X2 {c["X2"]} · 中英线索 {c["H"]}。',
-        '> 每个候选项带 id（A-/B-/C-/X1-/X2-/H-）。AI 只需读本文件一次，按下方格式写 1 份判决 JSON 交 finalize_batch。',
+        f'> 增量笔记 {pkg["notes_count"]} 篇；候选：A {c["A"]} · B {c["B"]} · C {c["C"]} · X1 {c["X1"]} · X2 {c["X2"]} · 中英线索 {c["H"]} · 事实锚点F {c["F"]}。',
+        '> 每个候选项带 id（A-/B-/C-/X1-/X2-/H-/F-）。AI 只需读本文件一次，按下方格式写 1 份判决 JSON 交 finalize_batch。',
         f'> 输出：`reports/判决_{pkg["batch"]}.json`（模板 `reports/判决模板_{pkg["batch"]}.json`）。'
         f'执行：`python -X utf8 finalize_batch.py --batch {pkg["batch"]} --decisions reports/判决_{pkg["batch"]}.json --apply`',
         '> level：高=确定错写必改（A/B/C 默认 type=tag，错写实际在正文/标题/文件名须显式给 type；需改其他位置/写法时给 path/new）；中=待确认改动建议/需裁定；低=默认不改（备查）；待确认=需用户裁定（版本不定简称等写 needs_ruling）。',
         '> 未逐条裁决的候选自动按「低」兜底进备查，不会漏。',
-        '> 原有判例/提示表/黑名单/版本不定简称命中已附在各项下（`判例`/`提示表`/`黑名单`/`简称警示`）。', '',
+        '> 原有判例/提示表/黑名单/版本不定简称命中已附在各项下（`判例`/`提示表`/`黑名单`/`简称警示`）。',
+        '> F 段（事实锚点·联网核验，2026-12-31 新增）：对可疑人名/产品名/模型名/工具名/缩写/型号用 WebSearch 核实官方写法；多源确证错写→level=高，用 `changes` 数组逐类给 path/type/old/new（可多条；F 的 type 必填）；疑似未确证→中/低/待确认；正常专名可省略（自动低）。人名规范化按 SKILL.md「人名规范化（2026-12-31）」：非全名确证唯一→改全名；英文名有广泛流传中文译名→全名（中文译名）；互联网昵称→昵称（全名-中文译名，无译名则 昵称（全名））。', '',
     ]
     names = [('A', 'A 阶段候选（正文对照/黑名单/简称警示）'),
              ('B', 'B 阶段候选（标签预筛）'),
              ('C', 'C 阶段候选（字典对照）'),
              ('X1', 'X1 已知错词/版本不定简称（正文/标题/文件名）'),
              ('X2', 'X2 字典外可疑专名（按位置+词聚合）'),
-             ('H', '中英线索预检（软线索）')]
+             ('H', '中英线索预检（软线索）'),
+             ('F', 'F 事实锚点（联网核验，2026-12-31）')]
     for sec, title in names:
         items = pkg['sections'].get(sec) or []
         lines.append(f'## {title}（{len(items)}）')
@@ -377,6 +392,10 @@ def render_md(pkg):
             elif sec == 'X2':
                 rels = '、'.join(it.get('rels', [])[:2]) + (f' 等{it["n"]}篇' if it.get('n', 0) > 2 else '')
                 head = (f'- **{it["id"]}** `{it["token"]}` · {it["where"]} · wf={it["wf"]} · n={it["n"]} · {rels}')
+            elif sec == 'F':
+                wc = it.get('where_counts') or {}
+                wstat = '/'.join(f'{k}{wc.get(k, 0)}' for k in ('body', 'title', 'filename', 'tag') if wc.get(k))
+                head = f'- **{it["id"]}** `{it["token"]}` · {it["kind"]} · {wstat} · `{it["rel"]}`'
             else:
                 head = (f'- **{it["id"]}** `{it["word"]}` · {it["level"]} · {it["channel"]} · {it["where"]} · '
                         f'`{it["rel"]}` → {it["suggest"][:60]} · {it["note"][:80]}')
@@ -398,6 +417,12 @@ def render_md(pkg):
                 lines.append('  - ' + '；'.join(refs))
             for ctx in (it.get('context') or [])[:2]:
                 lines.append(f'  - 原句：{ctx[:200]}')
+        lines.append('')
+    marks = pkg.get('fact_marks') or []
+    if marks:
+        lines += [f'## F 备注：转写自述行（{len(marks)} 条，笔记正文已自注，建议不改）', '']
+        for m in marks:
+            lines.append(f'- `{m.get("rel", "")}`：{str(m.get("line", ""))[:180]}')
         lines.append('')
     lines += ['## 既往裁定台账（decision_ledger）', '']
     for d in pkg.get('ledger_decisions') or []:
@@ -442,7 +467,7 @@ def expand_verdicts(data, batch=None):
               'BC': {'changes': [], 'reviewed': [], 'c_review': [], 'needs_ruling': []},
               'X': {'changes': [], 'grading': [], 'needs_ruling': []}}
     seen_changes = set()
-    unknown = [i for i in verdicts if not any(i.startswith(p) for p in ('A-', 'B-', 'C-', 'X1-', 'X2-', 'H-'))]
+    unknown = [i for i in verdicts if not any(i.startswith(p) for p in ('A-', 'B-', 'C-', 'X1-', 'X2-', 'H-', 'F-'))]
 
     def add_change(stage, ch):
         key = (ch['path'], ch['type'], ch['old'], ch['new'])
@@ -472,6 +497,51 @@ def expand_verdicts(data, batch=None):
                 nr[k] = v
         stages[stage]['needs_ruling'].append(nr)
 
+    def _handle_f(cand, v, level, verdict, note):
+        """F 事实锚点：须显式给 type；改法可用 changes 数组逐类给，或用单条 path/type/new。"""
+        word, rel = cand.get('token', ''), cand.get('rel', '')
+        wc = cand.get('where_counts') or {}
+        where_txt = '/'.join(f'{k}{wc[k]}' for k in ('body', 'title', 'filename', 'tag') if wc.get(k)) or 'fact'
+        in_nr = cand['id'] in nr_by_id
+        changes = []
+        if level in ('高', '中') and _is_edit(verdict) and not in_nr:
+            raw = v.get('changes')
+            if isinstance(raw, list) and raw:
+                for ch in raw:
+                    if not isinstance(ch, dict):
+                        continue
+                    typ = str(ch.get('type', '') or '').strip()
+                    new = str(ch.get('new', '') or '').strip()
+                    old = str(ch.get('old', '') or '').strip() or word
+                    path = str(ch.get('path', '') or '').strip() or rel
+                    if not typ or not new or not path:
+                        note = (note + '【F 有 changes 条目缺 path/type/new，已跳过】').strip()
+                        continue
+                    changes.append({'path': path, 'type': typ, 'old': old, 'new': new,
+                                    'level': level, 'note': ch.get('note', note)})
+            else:
+                typ = str(v.get('type', '') or (v.get('change') or {}).get('type') or '').strip()
+                new = str(v.get('new', '') or (v.get('change') or {}).get('new') or '').strip()
+                old = str(v.get('old', '') or '').strip() or word
+                path = str(v.get('path', '') or (v.get('change') or {}).get('path') or '').strip() or rel
+                if typ and new and path:
+                    changes.append({'path': path, 'type': typ, 'old': old, 'new': new,
+                                    'level': level, 'note': note})
+        if in_nr and level == '高':
+            level = '待确认'
+        if level == '高' and _is_edit(verdict) and not in_nr and not changes:
+            level = '待确认'
+            note = (note + '【F 高置信但缺可用改法（type/new），未落盘】').strip()
+        for ch in changes:
+            add_change('X', ch)
+        if in_nr:
+            nr = nr_by_id[cand['id']]
+            add_nr('X', cand, word, rel=rel, official=nr.get('official', ''),
+                   note=nr.get('note', note), kind=nr.get('kind', ''))
+        stages['X']['grading'].append({'where': where_txt, 'current': word, 'suggest': '',
+                                       'rel': rel, 'level': level, 'verdict': verdict,
+                                       'note': note, 'channel': cand.get('channel', '')})
+
     def handle(sec, cand):
         cid = cand['id']
         v = verdicts.get(cid) or {}
@@ -487,6 +557,9 @@ def expand_verdicts(data, batch=None):
             raise SystemExit(f'{cid} 判了 verdict 但缺 level（高/中/低/待确认）')
         if cid in nr_by_id and level == '待确认':
             pass
+        if sec == 'F':
+            _handle_f(cand, v, level, verdict, note)
+            return
 
         if sec == 'A':
             word, rel = cand.get('current', ''), cand.get('rel', '')
@@ -561,7 +634,7 @@ def expand_verdicts(data, batch=None):
                                            'level': level, 'verdict': verdict, 'note': row_note,
                                            'channel': cand.get('channel', '')})
 
-    secmap = [('A', 'A'), ('B', 'B'), ('C', 'C'), ('X1', 'X1'), ('X2', 'X2'), ('H', 'H')]
+    secmap = [('A', 'A'), ('B', 'B'), ('C', 'C'), ('X1', 'X1'), ('X2', 'X2'), ('H', 'H'), ('F', 'F')]
     for sec, key in secmap:
         for cand in (pkg['sections'].get(sec) or []):
             handle(sec, cand)
@@ -585,12 +658,13 @@ def main():
     tpl = {'batch': args.batch,
            'note': '按 reports/审核包_<批次>.md 裁决后填写本模板并另存为 reports/判决_<批次>.json；'
                    'level=高 需给出改法（默认取候选 suggest；type/path 默认取候选，A/B/C 默认 tag 请按实际位置确认）；'
+                   'F 段（事实锚点·联网核验）须显式给 type，多处改法用 changes 数组 [{path,type,old,new}]；'
                    '待确认项可另写 needs_ruling；未列出的候选自动按低兜底。',
            'verdicts': [], 'needs_ruling': []}
     tp = REPORTS / f'判决模板_{args.batch}.json'
     tp.write_text(json.dumps(tpl, ensure_ascii=False, indent=2), encoding='utf-8')
     c = pkg['counts']
-    print(f'审核包已生成：批次 {args.batch} · 笔记 {pkg["notes_count"]} 篇 · 候选 A{c["A"]}/B{c["B"]}/C{c["C"]}/X1{c["X1"]}/X2{c["X2"]}/线索{c["H"]}')
+    print(f'审核包已生成：批次 {args.batch} · 笔记 {pkg["notes_count"]} 篇 · 候选 A{c["A"]}/B{c["B"]}/C{c["C"]}/X1{c["X1"]}/X2{c["X2"]}/线索{c["H"]}/F{c["F"]}')
     print(f'  {jp}')
     print(f'  {mp}')
     print(f'  {tp}')

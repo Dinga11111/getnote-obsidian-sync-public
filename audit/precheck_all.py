@@ -1,4 +1,4 @@
-"""B1 单进程合并预检（2026-12-30 阶段4）：init → check-a → 中英线索 → check-b → check-c → check-x。
+"""B1 单进程合并预检（2026-12-30 阶段4）：init → check-a → 中英线索 → check-b → check-c → check-x → 事实锚点。
 
 在同一进程内依次调用各阶段函数，共享词表/黑名单/jieba/全库读取，避免 6 次重复启动与重复读大词表；
 各阶段仍写原来的报告文件（data/batch_<批次>_*.json、reports/*_<批次>.md/.json），
@@ -20,6 +20,7 @@ HERE = pathlib.Path(__file__).parent
 sys.path.insert(0, str(HERE))
 import audit_orchestrator as AO  # noqa: E402
 import cn_batch_hint as HINT  # noqa: E402
+import fact_anchor_hint as FACT  # noqa: E402
 
 
 def run(batch=None, rel_filter=None, skip_hint=False, skip_init=False):
@@ -37,6 +38,7 @@ def run(batch=None, rel_filter=None, skip_hint=False, skip_init=False):
         ('check-b', lambda: AO.cmd_check_b(ns)),
         ('check-c', lambda: AO.cmd_check_c(ns)),
         ('check-x', lambda: AO.cmd_check_x(ns)),
+        ('fact-anchor', lambda: FACT.run(batch)),
     ]
 
     timings, failed = [], []
@@ -63,7 +65,7 @@ def run(batch=None, rel_filter=None, skip_hint=False, skip_init=False):
 
 
 def main():
-    ap = argparse.ArgumentParser(description='单进程合并预检（B1）：init/check-a/中英线索/check-b/check-c/check-x')
+    ap = argparse.ArgumentParser(description='单进程合并预检（B1）：init/check-a/中英线索/check-b/check-c/check-x/事实锚点')
     ap.add_argument('--batch', help='批次号（默认当前时间生成；配合 --skip-init 可指定已有批次）')
     ap.add_argument('--rel-filter', help='只取路径含该串的增量笔记（init 用）')
     ap.add_argument('--skip-hint', action='store_true', help='跳过全库背景的中英线索预检')
