@@ -38,6 +38,11 @@ CN_RE = re.compile(r'[\u4e00-\u9fff]')
 WHERE_OK = ('tag', 'body', 'title', 'filename')
 
 
+def _wstat(wc):
+    """事实锚点位置计数 → body7/title1 形式。"""
+    return '/'.join(f'{k}{wc[k]}' for k in ('body', 'title', 'filename', 'tag') if wc.get(k))
+
+
 def read_json(path, default=None):
     try:
         return json.load(open(path, encoding='utf-8'))
@@ -220,11 +225,15 @@ def build_package(batch):
     c_list = read_json(REPORTS / f'C_候选_{batch}.json', []) or []
     x = read_json(REPORTS / f'X_主动扫描_{batch}.json', {}) or {}
     x1 = x.get('X1', []) or []
-    x2 = x.get('X2', []) or []
+    x2_all = x.get('X2', []) or []
     hints = (read_json(REPORTS / f'中文线索_{batch}.json', {}) or {}).get('hints', []) or []
     fa = read_json(REPORTS / f'事实锚点_{batch}.json', {}) or {}
     f_cands = fa.get('candidates') or []
     f_marks = fa.get('marks') or []
+    # X2 与 F 段重复词（忽略大小写）统一并入 F 段展示，避免同一 token 两处出题/重复进总表
+    f_keys = {str(c.get('token', '')).lower() for c in f_cands}
+    x2 = [it for it in x2_all if str(it.get('token', '')).lower() not in f_keys]
+    x2_merged = len(x2_all) - len(x2)
     refs = load_refs()
 
     sections = {'A': [], 'B': [], 'C': [], 'X1': [], 'X2': [], 'H': [], 'F': []}
@@ -313,11 +322,21 @@ def build_package(batch):
         _hit_refs(c, c['word'], refs)
         add('H', f'H-{i:03d}', c['word'])
 
-    # F：事实锚点（联网核验前置，2026-12-31；来自 fact_anchor_hint.py）
+    # F：事实锚点（联网核验前置，2026-12-31；来自 fact_anchor_hint.py；同 token 跨篇聚合一条）
     for i, it in enumerate(f_cands, 1):
+        by_rel = it.get('by_rel') or [{'rel': it.get('rel', ''), 'where': it.get('where') or {},
+                                       'n': it.get('n'), 'ctx': it.get('ctx', '')}]
+        ctxs = []
+        for b in by_rel:
+            txt = str(b.get('ctx', '') or '').strip()
+            if len(by_rel) > 1:
+                ctxs.append(f'`{b.get("rel", "")}`（{_wstat(b.get("where") or {})}）：{txt}')
+            elif txt:
+                ctxs.append(txt)
         c = {'id': '', 'stage': 'F', 'channel': '事实锚点·联网核验', 'token': it.get('token', ''),
-             'kind': it.get('kind', ''), 'rel': it.get('rel', ''), 'where_counts': it.get('where') or {},
-             'n': it.get('n'), 'context': [it['ctx']] if it.get('ctx') else []}
+             'kind': it.get('kind', ''), 'rel': it.get('rel', ''),
+             'rels': [b.get('rel', '') for b in by_rel], 'where_counts': it.get('where') or {},
+             'n': it.get('n'), 'context': ctxs}
         _hit_refs(c, c['token'], refs)
         add('F', f'F-{i:03d}', c['token'])
 
@@ -331,6 +350,7 @@ def build_package(batch):
         'notes_brief': notes_brief,
         'sections': sections,
         'fact_marks': f_marks,
+        'x2_merged_to_f': x2_merged,
         'index_by_word': dict(index_by_word),
         'ledger_decisions': [{'old': d.get('old'), 'new': d.get('new'), 'persist': d.get('persist'),
                               'lang': d.get('lang'), 'kind': d.get('kind'), 'clue': d.get('clue')}
@@ -363,6 +383,8 @@ def render_md(pkg):
         '> 原有判例/提示表/黑名单/版本不定简称命中已附在各项下（`判例`/`提示表`/`黑名单`/`简称警示`）。',
         '> F 段（事实锚点·联网核验，2026-12-31 新增）：对可疑人名/产品名/模型名/工具名/缩写/型号用 WebSearch 核实官方写法；多源确证错写→level=高，用 `changes` 数组逐类给 path/type/old/new（可多条；F 的 type 必填）；疑似未确证→中/低/待确认；正常专名可省略（自动低）。人名规范化按 SKILL.md「人名规范化（2026-12-31）」：非全名确证唯一→改全名；英文名有广泛流传中文译名→全名（中文译名）；互联网昵称→昵称（全名-中文译名，无译名则 昵称（全名））。', '',
     ]
+    if pkg.get('x2_merged_to_f'):
+        lines.insert(-1, f'> X2 与 F 段重复词已合并：{pkg["x2_merged_to_f"]} 条（同一 token 只在 F 段出题，保留原大小写与跨篇上下文）。')
     names = [('A', 'A 阶段候选（正文对照/黑名单/简称警示）'),
              ('B', 'B 阶段候选（标签预筛）'),
              ('C', 'C 阶段候选（字典对照）'),
@@ -393,9 +415,9 @@ def render_md(pkg):
                 rels = '、'.join(it.get('rels', [])[:2]) + (f' 等{it["n"]}篇' if it.get('n', 0) > 2 else '')
                 head = (f'- **{it["id"]}** `{it["token"]}` · {it["where"]} · wf={it["wf"]} · n={it["n"]} · {rels}')
             elif sec == 'F':
-                wc = it.get('where_counts') or {}
-                wstat = '/'.join(f'{k}{wc.get(k, 0)}' for k in ('body', 'title', 'filename', 'tag') if wc.get(k))
-                head = f'- **{it["id"]}** `{it["token"]}` · {it["kind"]} · {wstat} · `{it["rel"]}`'
+                nrel = len(it.get('rels') or [])
+                tail = f' · {nrel}篇' if nrel > 1 else f' · `{it["rel"]}`'
+                head = f'- **{it["id"]}** `{it["token"]}` · {it["kind"]} · {_wstat(it.get("where_counts") or {})}{tail}'
             else:
                 head = (f'- **{it["id"]}** `{it["word"]}` · {it["level"]} · {it["channel"]} · {it["where"]} · '
                         f'`{it["rel"]}` → {it["suggest"][:60]} · {it["note"][:80]}')
@@ -415,8 +437,8 @@ def render_md(pkg):
                 refs.append(f'备注({str(it["cand_note"])[:80]})')
             if refs:
                 lines.append('  - ' + '；'.join(refs))
-            for ctx in (it.get('context') or [])[:2]:
-                lines.append(f'  - 原句：{ctx[:200]}')
+            for ctx in ((it.get('context') or [])[:10] if sec == 'F' else (it.get('context') or [])[:2]):
+                lines.append(f'  - 原句：{ctx[:220]}')
         lines.append('')
     marks = pkg.get('fact_marks') or []
     if marks:

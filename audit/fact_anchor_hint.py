@@ -1,8 +1,8 @@
 """事实锚点预检（联网核验前处理，2026-12-31 新增；只读，不联网）。
 
 从本批增量笔记（`data/batch_<批次>_notes.json` 快照）抽取「可联网核验的事实锚点」：
-多词专名/人名短语、型号/版本短语、首字母大写或含数字的英文 token；另收集笔记里已自注的
-转写自述行（转写/ASR/误识/应为…，建议不改）。
+多词专名/人名短语、型号/版本短语、首字母大写或含数字的英文 token；同一 token 跨篇聚合成一条
+（保留原大小写，附 `by_rel` 各篇位置/次数/上下文）；另收集笔记里已自注的转写自述行（建议不改）。
 输出 `reports/事实锚点_<批次>.json/.md`，供 prep_review 合入审核包 F 段；
 由 AI 在语义审核阶段对可疑锚点做 WebSearch 联网交叉核验（见 SKILL.md「事实锚点联网核验」）。
 
@@ -32,7 +32,7 @@ PHRASE = re.compile(r"\b[A-Z][A-Za-z0-9.\-']*(?:\s+[A-Z][A-Za-z0-9.\-']*){1,2}\b
 MODEL = re.compile(r'\b[A-Za-z][A-Za-z0-9\-]*(?:\s+[A-Za-z0-9.\-]+){0,2}\s+\d+(?:\.\d+)+\b')
 TOKEN = re.compile(r'[A-Za-z][A-Za-z0-9.\-]{1,}')
 ZH = re.compile(r'[\u4e00-\u9fff]')
-NOTE_MARK = re.compile(r'转写|ASR|误识|口误|听错|应为|原话|拼写')
+NOTE_MARK = re.compile(r'转写|ASR|误识|口误|听错|应为|拼写')
 
 # 常见通用词/技术词（已是最常见正确写法，不进 F 候选；大小写不敏感）
 SAFE = set(x.lower() for x in '''AI Agent Agents Claude Anthropic OpenAI ChatGPT GPT Codex Gemini Google DeepMind
@@ -126,13 +126,35 @@ def extract_note(rel, note):
         out.append({'token': w, 'kind': info['kind'], 'rel': rel,
                     'where': {k: v for k, v in counts.items() if v},
                     'n': sum(counts.values()), 'ctx': info['ctx']})
-    # 去掉被同篇更长候选完全覆盖的子片段（如 Austria⊂GPT-6 Austria、Plan⊂Plan Mode）
-    full = [(w, sum(fields[wh].count(w) for wh in WHERE_ORDER)) for w in found]
+    return out
+
+
+def aggregate(cands):
+    """同一 token 跨篇聚合为一条（原大小写为准），并去掉被更长候选完全覆盖的子片段。"""
+    groups = collections.OrderedDict()
+    for c in cands:
+        g = groups.setdefault(c['token'], {'token': c['token'], 'kind': c['kind'], 'where': {}, 'n': 0, 'by_rel': []})
+        if KIND_ORDER.get(c['kind'], 9) < KIND_ORDER.get(g['kind'], 9):
+            g['kind'] = c['kind']
+        for k, v in (c.get('where') or {}).items():
+            if v:
+                g['where'][k] = g['where'].get(k, 0) + v
+        g['n'] += c.get('n', 0)
+        g['by_rel'].append({'rel': c['rel'], 'where': c.get('where') or {}, 'n': c.get('n', 0), 'ctx': c.get('ctx', '')})
+    out = []
+    for g in groups.values():
+        g['by_rel'].sort(key=lambda b: -b['n'])
+        g['rel'] = g['by_rel'][0]['rel']
+        g['rels'] = [b['rel'] for b in g['by_rel']]
+        g['ctx'] = g['by_rel'][0]['ctx']
+        out.append(g)
+    # 去掉被更长候选完全覆盖的子片段（如 Austria⊂GPT-6 Austria、Plan⊂Plan Mode；按跨篇总次数比较）
     keep = []
     for it in out:
         w, covered = it['token'], False
-        for lw, lc in full:
-            if lw == w or len(lw) <= len(w) or w not in lw or it['n'] > lc:
+        for o in out:
+            lw = o['token']
+            if lw == w or len(lw) <= len(w) or w not in lw or it['n'] > o['n']:
                 continue
             i = lw.find(w)
             while i >= 0:
@@ -147,6 +169,7 @@ def extract_note(rel, note):
                 break
         if not covered:
             keep.append(it)
+    keep.sort(key=lambda x: (KIND_ORDER.get(x['kind'], 9), -x['n'], x['token']))
     return keep
 
 
@@ -161,11 +184,11 @@ def collect_marks(rel, note):
 def run(batch=None):
     batch = batch or latest_batch()
     notes = load_batch(batch)
-    candidates, marks = [], []
+    raw, marks = [], []
     for rel, note in notes.items():
-        candidates.extend(extract_note(rel, note))
+        raw.extend(extract_note(rel, note))
         marks.extend(collect_marks(rel, note))
-    candidates.sort(key=lambda x: (KIND_ORDER.get(x['kind'], 9), -x['n'], x['token'], x['rel']))
+    candidates = aggregate(raw)
 
     data = {'batch': batch, 'notes': len(notes), 'candidates': candidates, 'marks': marks,
             'stats': {'candidates': len(candidates),
@@ -176,18 +199,20 @@ def run(batch=None):
 
     lines = [
         f'# 事实锚点预检（批次 {batch}）', '',
-        f'> 本批增量笔记 {len(notes)} 篇；可联网核验的候选锚点 {len(candidates)} 个'
+        f'> 本批增量笔记 {len(notes)} 篇；可联网核验的候选锚点 {len(candidates)} 个（同一 token 跨篇聚合）'
         f'（短语 {data["stats"]["by_kind"].get("phrase", 0)} / 型号 {data["stats"]["by_kind"].get("model", 0)}'
         f' / 专名token {data["stats"]["by_kind"].get("token", 0)}）；转写自述行 {len(marks)} 条。',
         '> 只读预检：不联网、不判对错、不改笔记；候选锚点已合入审核包 F 段，由 AI 在语义审核时对可疑项联网核验。',
         '> 口径：只统计正文/标题/文件名出现的英文短语、型号或首字母大写/含数字 token（纯小写普通词、URL 片段不进候选）；'
-        '「标签」只作分布展示。', '',
+        '「标签」只作分布展示；同一 token 出现在多篇时合并为一条并列出各篇位置。', '',
         '| # | token | 类型 | 次数(body/title/filename/tag) | 笔记 | 上下文 |',
         '|---:|---|---|---|---|---|']
     for i, c in enumerate(candidates, 1):
         wc = '/'.join(str(c['where'].get(x, 0)) for x in WHERE_ORDER)
         ctx = c['ctx'].replace('|', '\\|')[:80]
-        lines.append(f'| {i} | `{c["token"]}` | {KIND_CN.get(c["kind"], c["kind"])} | {wc} | `{c["rel"]}` | {ctx} |')
+        nrel = len(c.get('by_rel') or [])
+        rel = c['rel'] + (f' 等{nrel}篇' if nrel > 1 else '')
+        lines.append(f'| {i} | `{c["token"]}` | {KIND_CN.get(c["kind"], c["kind"])} | {wc} | `{rel}` | {ctx} |')
     lines += ['', f'## 转写自述行（{len(marks)} 条，笔记正文已自注，建议不改）', '']
     for m in marks:
         lines.append(f'- `{m["rel"]}`：{m["line"]}')

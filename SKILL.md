@@ -158,8 +158,8 @@ python -X utf8 prep_review.py --batch <批次号>
 
 ### 事实锚点联网核验（F 段，2026-12-31 新增；把 12-31 一次性「联网拷问」迭代进常规流程）
 背景：2026-12-31 曾对近两次同步 26 篇笔记抽取 665 个事实锚点（英文专名/型号/短语/缩写），AI 逐个 WebSearch 多源交叉核验，产出只读报告《联网拷问疑似转写错误…》，用户逐条裁定后由补做链落盘。该审查现已固化为审核包 F 段：
-- **脚本只抽锚点、不联网**：`precheck_all.py` 的 `fact-anchor` 阶段（`audit/fact_anchor_hint.py`）从本批快照 `data/batch_<批次>_notes.json` 抽取英文短语/型号/首字母大写或含数字 token，写 `reports/事实锚点_<批次>.json/.md`；只保留正文/标题/文件名命中（标签只展示分布），滤掉常见通用词、纯小写词、URL、文件名残留，并去掉被同篇更长候选完全覆盖的子片段（`Austria ⊂ GPT-6 Austria`）。另收集「转写/ASR/误识/口误/应为」等自注行（建议不改）。
-- **审核包 F 段**：每项给 token、类型（短语/型号/专名token）、出现位置计数（body/title/filename/tag）、原句上下文、既有判例/黑名单命中。
+- **脚本只抽锚点、不联网**：`precheck_all.py` 的 `fact-anchor` 阶段（`audit/fact_anchor_hint.py`）从本批快照 `data/batch_<批次>_notes.json` 抽取英文短语/型号/首字母大写或含数字 token，写 `reports/事实锚点_<批次>.json/.md`；同一 token 跨篇聚合成一条（保留原大小写，附各篇位置/上下文，`by_rel`），只保留正文/标题/文件名命中（标签只展示分布），滤掉常见通用词、纯小写词、URL、文件名残留，并去掉被更长候选完全覆盖的子片段（`Austria ⊂ GPT-6 Austria`）。另收集「转写/ASR/误识/口误/应为/拼写」等自注行（建议不改）。
+- **审核包 F 段**：每项给 token、类型（短语/型号/专名token）、出现位置计数（body/title/filename/tag）、原句上下文、既有判例/黑名单命中；同一 token 只出一项（跨篇时列出各篇路径/位置/原句，判高时 `changes` 按篇给 path）。**X2 中与 F 重复的词（忽略大小写）自动并入 F 段**，不再在 X2 重复出题（审核包顶部会写合并条数）。
 - **AI 在语义审核阶段联网核验**（定时任务内用 WebSearch，不写进脚本）：对可疑人名、产品/模型/工具名、缩写、型号逐个查官方写法（官网 > 权威媒体 > 百科），多源确证错写才判「高」并给 `changes`（type 必填，可多条）；拿不准的判「中/低/待确认」或不写（自动低）；正常专名可省略。转写自注行（笔记自己已注明「口误/应为…」）可不改。
 - **安全边界**：常见词或极易误伤的词（如 `Lab`/`George`/`David`/`Gold`/`Holder`/`Jacob`/`IEA`/`MCC` 或 `GPT-5.6 So` 这类前缀陷阱）只定点改正文/标签，**不进黑名单固化**（否则全局替换误伤）；多源确证的专名/型号才固化。只读链路不变：判高 → `finalize_batch --apply` 自动落盘；中/低/待确认 → 《待确认总表》。
 
@@ -473,6 +473,7 @@ python -X utf8 <Skill目录>\audit\verify_blacklist_tiers.py
   - 取舍（用户已知悉）：Get笔记的 AI 标签异步补充但 `updated_at` 不变，这类"云端没改但 AI 补了标签"的老笔记，新版不会同步到新标签。
   - 历史现象：改动前每轮 A 候选与历史批次高度重合（如 `20261219_230629` 31 条 old 全部命中历史 approved），都是云端旧标签回写导致；改版后这类复引入应显著减少，若仍出现先查该笔记云端是否 `created_at != updated_at`。
 - **verify "副本一致" FAIL 多为预期内**：`verify_blacklist_tiers.py` 比对主技能目录与两处 `getnote-1-extracted` 旧副本的哈希，改过主副本、旧副本没同步就会报 FAIL。关键安全项（版本简称未入黑名单、A2 警示不替换、知识库未改动）全 PASS 即可，不必为这三个 FAIL 强行同步旧副本。
+- **finalize 摘要 `skipped_already` / `deferred` 属正常幂等结果**（已落盘/已转总表的不重复计数）；MCP stub 不覆盖正文/标签见「MCP 旁路」；云端「AI链接笔记」不写本地见「本地标签规则」。
 - **字典迭代后清理校验产物**：`verify_blacklist_tiers.py` 会生成 `reports/A_候选_verify.md/.json`，收尾时删除，避免与正式批次报告混淆。
 
 详细API/CLI技术文档: `references/api_and_cli.md`
